@@ -10,117 +10,112 @@
 <body>
 <header><img src="qim_logo.svg" alt="Qim"></header>
 <main>
-  <p id="setup" class="closed" hidden>This page is not set up yet.</p>
-
-  <section class="hero">
-    <div>
-      <h1>How many seeds are in this kiwi?</h1>
-      <p class="lede">There is a prize. How it is won stays a secret until the end.</p>
-    </div>
-    <figure style="margin:0">
-      <img src="kiwi.jpg" alt="CT cross-section of the kiwi in an orange colour map, with the ring of seeds around the core">
-      <figcaption class="credit">Kiwi CT: QIM Data Repository</figcaption>
-    </figure>
-  </section>
-
-  <div class="steps">
-    <section class="card" aria-labelledby="reg-h">
-      <span class="num">1</span>
-      <h2 id="reg-h">Register your team</h2>
-      <form id="reg">
-        <label for="reg-name">Team name</label>
-        <input id="reg-name" maxlength="40" autocomplete="off" required>
-        <button type="submit">Register</button>
-        <p id="reg-msg" class="msg" role="status"></p>
-      </form>
+  <div id="submit-view">
+    <section class="hero">
+      <div>
+        <h1>How many seeds are in this kiwi?</h1>
+        <p class="lede">There is a prize. How it is won stays a secret until the end.</p>
+      </div>
+      <figure style="margin:0">
+        <img src="kiwi.jpg" alt="CT cross-section of the kiwi in an orange colour map, with the ring of seeds around the core">
+        <figcaption class="credit">Kiwi CT: QIM Data Repository</figcaption>
+      </figure>
     </section>
-
-    <section class="card" aria-labelledby="ans-h">
-      <span class="num">2</span>
-      <h2 id="ans-h">Hand in your count</h2>
-      <p class="hint">Your team appears here 2–3 minutes after you register. Only your team’s last count is considered.</p>
-      <form id="ans">
-        <label for="ans-team">Team</label>
-        <select id="ans-team" required><option value="">Loading teams…</option></select>
-        <label for="ans-count">Number of seeds</label>
-        <input id="ans-count" inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" autocomplete="off" required>
-        <button type="submit">Hand in</button>
-        <p id="ans-msg" class="msg" role="status"></p>
+    <section class="card" style="max-width:520px">
+      <form id="f">
+        <label for="team">Team name</label>
+        <input id="team" maxlength="40" autocomplete="off" required>
+        <label for="count">Number of seeds</label>
+        <input id="count" maxlength="6" autocomplete="off" required>
+        <button type="submit">Submit</button>
+        <p id="msg" class="msg" role="status"></p>
       </form>
+      <p class="hint">You can submit again. Only your team’s last count is considered.</p>
     </section>
   </div>
 
-  <section class="teams" aria-labelledby="teams-h">
-    <h2 id="teams-h">Teams</h2>
-    <ul id="teams-list"></ul>
-  </section>
+  <div id="board-view" hidden>
+    <h1>Scoreboard</h1>
+    <div class="row" style="margin-top:20px">
+      <div style="max-width:260px">
+        <label for="target">Target count <span class="hint">(not stored)</span></label>
+        <input id="target" inputmode="numeric" maxlength="6" autocomplete="off">
+      </div>
+      <div style="flex:0;white-space:nowrap">
+        <button id="fresh" class="secondary" title="Hide everything submitted before now">Start fresh</button>
+      </div>
+    </div>
+    <p id="status" class="hint" style="margin-top:20px"></p>
+    <table>
+      <thead><tr><th>#</th><th>Team</th><th>Count</th><th id="off-h" hidden>Off by</th><th>Last submitted</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
 </main>
-<script src="config.js"></script>
-<script src="app.js"></script>
 <script>
+// Entries go to a public ntfy.sh topic and expire there after 12 hours.
+const FEED = "https://ntfy.sh/qim-kiwi-ihhtbtauqii3";
 const $ = id => document.getElementById(id);
-let TEAMS = [], REG = null, ANS = null;
+const key = s => s.trim().replace(/\s+/g, " ").toLowerCase();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-try {
-  REG = parseFormLink(CONFIG.teamsFormLink, { team: "TEAM" });
-  ANS = parseFormLink(CONFIG.answersFormLink, { team: "TEAM", count: "123" });
-  if (!CONFIG.teamsCsv) throw new Error("no CSV link");
-} catch (e) {
-  $("setup").hidden = false;
-  document.querySelectorAll("form button").forEach(b => b.disabled = true);
-}
+function say(text, kind) { $("msg").textContent = text; $("msg").className = "msg " + (kind || ""); }
 
-function say(id, text, kind) { const m = $(id); m.textContent = text; m.className = "msg " + (kind || ""); }
-
-async function refresh() {
-  if (!CONFIG.teamsCsv) return;
-  try {
-    const sep = CONFIG.teamsCsv.includes("?") ? "&" : "?";
-    const r = await fetch(CONFIG.teamsCsv + sep + "t=" + Date.now(), { cache: "no-store" });
-    const rows = parseCsv(await r.text());
-    const col = Math.max(findCol(rows[0] || [], ["team"]), 1);
-    const seen = new Map();
-    for (const row of rows.slice(1)) {
-      const name = cleanTeam(row[col] || "");
-      if (name && !seen.has(teamKey(name))) seen.set(teamKey(name), name);
-    }
-    TEAMS = [...seen.values()];
-  } catch (e) { return; }
-  $("teams-list").innerHTML = TEAMS.map(t => `<li>${esc(t)}</li>`).join("");
-  const sel = $("ans-team"), keep = sel.value || localStorage.getItem("kiwi-team") || "";
-  sel.innerHTML = '<option value="">Choose your team</option>' + TEAMS.map(t => `<option>${esc(t)}</option>`).join("");
-  const match = TEAMS.find(t => teamKey(t) === teamKey(keep));
-  if (match) sel.value = match;
-}
-
-$("reg").addEventListener("submit", async e => {
+$("f").addEventListener("submit", async e => {
   e.preventDefault();
-  const name = cleanTeam($("reg-name").value);
-  if (name.length < 2) return say("reg-msg", "Type a team name.", "err");
-  if (TEAMS.some(t => teamKey(t) === teamKey(name))) return say("reg-msg", "That name is taken.", "err");
+  const team = $("team").value.trim().replace(/\s+/g, " ");
+  const count = $("count").value.trim();
+  if (team.toLowerCase() === "admin" && count.toLowerCase() === "admin") return showBoard();
+  if (!team) return say("Type your team name.", "err");
+  if (!/^\d{1,6}$/.test(count)) return say("The count must be a whole number.", "err");
   try {
-    await postForm(REG.action, { [REG.fields.team]: name });
-    localStorage.setItem("kiwi-team", name);
-    $("reg-name").value = "";
-    say("reg-msg", `Registered: ${name}`, "ok");
-  } catch (err) { say("reg-msg", "Could not send. Check your connection and try again.", "err"); }
+    const r = await fetch(FEED, { method: "POST", body: JSON.stringify({ team, count: parseInt(count, 10) }) });
+    if (!r.ok) throw new Error(r.status);
+    $("count").value = "";
+    say(`Submitted: ${count} for ${team}`, "ok");
+  } catch (err) { say("Could not submit. Check your connection and try again.", "err"); }
 });
 
-$("ans").addEventListener("submit", async e => {
-  e.preventDefault();
-  const team = $("ans-team").value, raw = $("ans-count").value.trim();
-  if (!team) return say("ans-msg", "Choose your team.", "err");
-  if (!/^\d{1,6}$/.test(raw)) return say("ans-msg", "Type a whole number.", "err");
-  try {
-    await postForm(ANS.action, { [ANS.fields.team]: team, [ANS.fields.count]: raw });
-    localStorage.setItem("kiwi-team", team);
-    $("ans-count").value = "";
-    say("ans-msg", `Handed in: ${raw} for ${team}`, "ok");
-  } catch (err) { say("ans-msg", "Could not send. Check your connection and try again.", "err"); }
-});
+let timer = null;
+function showBoard() {
+  $("submit-view").hidden = true; $("board-view").hidden = false;
+  draw(); timer = timer || setInterval(draw, 3000);
+}
 
-refresh();
-setInterval(refresh, 30000);
+async function draw() {
+  let lines = [];
+  try {
+    const since = localStorage.getItem("kiwi-since") || "all";
+    const r = await fetch(`${FEED}/json?poll=1&since=${since}`, { cache: "no-store" });
+    lines = (await r.text()).split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(m => m.event === "message");
+  } catch (e) { $("status").textContent = "Could not load the submissions, retrying…"; return; }
+  const latest = new Map();
+  for (const m of lines.sort((a, b) => a.time - b.time)) {
+    let d; try { d = JSON.parse(m.message); } catch (e) { continue; }
+    if (!d.team || !Number.isInteger(d.count)) continue;
+    const k = key(d.team), prev = latest.get(k);
+    latest.set(k, { team: prev ? prev.team : d.team, count: d.count, time: m.time, n: prev ? prev.n + 1 : 1 });
+  }
+  const t = $("target").value.trim(), target = /^\d{1,6}$/.test(t) ? parseInt(t, 10) : null;
+  let rows = [...latest.values()];
+  rows = target === null ? rows.sort((a, b) => a.time - b.time)
+    : rows.map(r => Object.assign(r, { d: Math.abs(r.count - target) })).sort((a, b) => a.d - b.d || a.time - b.time);
+  $("off-h").hidden = target === null;
+  $("rows").innerHTML = rows.map((r, i) =>
+    `<tr class="${target !== null && i === 0 ? "win" : ""}"><td class="n">${i + 1}</td><td><b>${esc(r.team)}</b></td>` +
+    `<td class="n">${r.count}</td>${target === null ? "" : `<td class="n">${r.d}</td>`}` +
+    `<td>${new Date(r.time * 1000).toLocaleTimeString()}${r.n > 1 ? ` <span class="hint">(${r.n} submissions)</span>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="5">No submissions yet.</td></tr>`;
+  $("status").textContent = `${rows.length} team${rows.length === 1 ? "" : "s"}. Updates every 3 seconds.` +
+    (target === null ? " Type the target to rank them: closest wins, on a tie the earlier submission." : " Closest wins; on a tie, the earlier submission.");
+}
+
+$("target").addEventListener("input", draw);
+$("fresh").addEventListener("click", () => {
+  if (!confirm("Hide everything submitted before now? Use this before the challenge starts.")) return;
+  localStorage.setItem("kiwi-since", String(Math.floor(Date.now() / 1000)));
+  draw();
+});
 </script>
 </body>
 </html>
