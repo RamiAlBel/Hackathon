@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Kiwi seed challenge: reveal</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400..900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+  <img src="qim_logo.svg" alt="Qim">
+  <nav><a href="./">Challenge page</a></nav>
+</header>
+<main>
+  <h1>Reveal</h1>
+  <p class="lede">For the organiser. Everything happens in this browser: the key and the target never leave it.</p>
+
+  <section class="card" style="margin-top:28px">
+    <div class="row">
+      <div>
+        <label for="key">1. Private key file</label>
+        <input id="key" type="file" accept=".json,application/json">
+      </div>
+      <div>
+        <label for="target">2. Target count</label>
+        <input id="target" inputmode="numeric" maxlength="6" autocomplete="off">
+      </div>
+      <div style="flex:0">
+        <button id="go" class="secondary" disabled>Show the ranking</button>
+      </div>
+    </div>
+    <p id="msg" class="msg" role="status"></p>
+  </section>
+
+  <section id="out" hidden>
+    <p id="summary" class="hint" style="margin-top:28px"></p>
+    <table>
+      <thead><tr><th>#</th><th>Team</th><th>Count</th><th>Off by</th><th>Handed in</th><th>By</th><th>How</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="skipped" class="hint"></p>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let KEY = null, LATEST = [], SKIPPED = [];
+
+function say(text, kind) { $("msg").textContent = text; $("msg").className = "msg " + (kind || ""); }
+function ready() { $("go").disabled = !(KEY && /^\d{1,6}$/.test($("target").value.trim())); }
+
+$("key").addEventListener("change", async () => {
+  KEY = null; ready();
+  try {
+    const jwk = JSON.parse(await $("key").files[0].text());
+    KEY = await crypto.subtle.importKey("jwk", jwk, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]);
+    await decryptAll();
+  } catch (e) { KEY = null; say("That is not the private key file: " + e.message, "err"); }
+  ready();
+});
+$("target").addEventListener("input", ready);
+
+async function decryptAll() {
+  const teams = (await loadData("teams.json", { teams: [] })).teams || [];
+  const answers = (await loadData("answers.json", { answers: [] })).answers || [];
+  const registered = new Map(teams.map(t => [teamKey(t.name), t]));
+  const byTeam = new Map(); SKIPPED = [];
+  answers.sort((x, y) => (x.created < y.created ? -1 : x.created > y.created ? 1 : x.issue - y.issue));
+  for (const a of answers) {
+    let p;
+    try { p = await decryptAnswer(a.token, KEY); }
+    catch (e) { SKIPPED.push(`#${a.issue} (cannot decrypt)`); continue; }
+    if (teamKey(p.team || "") !== teamKey(a.team) || !registered.has(teamKey(a.team))) { SKIPPED.push(`#${a.issue} (team mismatch)`); continue; }
+    if (!Number.isInteger(p.count)) { SKIPPED.push(`#${a.issue} (no count)`); continue; }
+    const prev = byTeam.get(teamKey(a.team));
+    byTeam.set(teamKey(a.team), { team: registered.get(teamKey(a.team)).name, count: p.count, how: p.how || "",
+      time: a.created, user: a.user, issue: a.issue, n: prev ? prev.n + 1 : 1 });
+  }
+  LATEST = [...byTeam.values()];
+  say(`Key loaded. ${LATEST.length} of ${teams.length} registered teams have handed in. Type the target and press the button.`, "ok");
+}
+
+$("go").addEventListener("click", async () => {
+  await decryptAll();
+  const target = parseInt($("target").value.trim(), 10);
+  const rows = LATEST.map(r => Object.assign({}, r, { d: Math.abs(r.count - target) }))
+    .sort((a, b) => a.d - b.d || (a.time < b.time ? -1 : 1));
+  $("rows").innerHTML = rows.map((r, i) => {
+    const rank = i + 1;
+    return `<tr class="${rank === 1 ? "win" : ""}"><td class="n">${rank}</td><td><b>${esc(r.team)}</b></td><td class="n">${r.count}</td>` +
+      `<td class="n">${r.d}</td><td>${fmtTime(r.time)}${r.n > 1 ? ` <span class="hint">(${r.n} answers, last counts)</span>` : ""}</td>` +
+      `<td><a href="https://github.com/${REPO}/issues/${r.issue}">@${esc(r.user)}</a></td><td class="hint">${esc(r.how)}</td></tr>`;
+  }).join("") || '<tr><td colspan="7">No answers yet.</td></tr>';
+  $("summary").textContent = `Target ${target}. Closest wins; on a tie, the earlier answer ranks first.`;
+  $("skipped").textContent = SKIPPED.length ? "Not counted: " + SKIPPED.join(", ") : "";
+  $("out").hidden = false;
+});
+</script>
+</body>
+</html>
