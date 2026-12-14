@@ -53,7 +53,7 @@ $("file").addEventListener("change", async () => {
   try {
     const rows = parseCsv(await $("file").files[0].text());
     const head = rows[0] || [];
-    const cTeam = findCol(head, ["team"]), cCount = findCol(head, ["seed", "count", "number"]), cTime = findCol(head, ["timestamp", "time"]);
+    const cTeam = findCol(head, ["team"]), cCount = findCol(head, ["seed", "count", "number"]), cTime = findCol(head, ["timestamp", "time", "σήμανση", "χρον"]) >= 0 ? findCol(head, ["timestamp", "time", "σήμανση", "χρον"]) : (cTeam > 0 ? 0 : -1);
     if (cTeam < 0 || cCount < 0) throw new Error("no team or count column in the first row");
     const byTeam = new Map();
     rows.slice(1).forEach((r, i) => {          // rows are in the order they were handed in
