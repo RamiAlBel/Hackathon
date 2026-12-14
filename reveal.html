@@ -9,19 +9,16 @@
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header>
-  <img src="qim_logo.svg" alt="Qim">
-  <nav><a href="./">Challenge page</a></nav>
-</header>
+<header><img src="qim_logo.svg" alt="Qim"></header>
 <main>
   <h1>Reveal</h1>
-  <p class="lede">For the organiser. Everything happens in this browser: the key and the target never leave it.</p>
+  <p class="lede">The answers file and the target stay in this browser.</p>
 
   <section class="card" style="margin-top:28px">
     <div class="row">
       <div>
-        <label for="key">1. Private key file</label>
-        <input id="key" type="file" accept=".json,application/json">
+        <label for="file">1. Answers (CSV from Google)</label>
+        <input id="file" type="file" accept=".csv,text/csv">
       </div>
       <div>
         <label for="target">2. Target count</label>
@@ -37,64 +34,50 @@
   <section id="out" hidden>
     <p id="summary" class="hint" style="margin-top:28px"></p>
     <table>
-      <thead><tr><th>#</th><th>Team</th><th>Count</th><th>Off by</th><th>Handed in</th><th>By</th><th>How</th></tr></thead>
+      <thead><tr><th>#</th><th>Team</th><th>Count</th><th>Off by</th><th>Handed in</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <p id="skipped" class="hint"></p>
   </section>
 </main>
-<script src="common.js"></script>
+<script src="app.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let KEY = null, LATEST = [], SKIPPED = [];
+let LATEST = [], SKIPPED = 0;
 
 function say(text, kind) { $("msg").textContent = text; $("msg").className = "msg " + (kind || ""); }
-function ready() { $("go").disabled = !(KEY && /^\d{1,6}$/.test($("target").value.trim())); }
+function ready() { $("go").disabled = !(LATEST.length && /^\d{1,6}$/.test($("target").value.trim())); }
 
-$("key").addEventListener("change", async () => {
-  KEY = null; ready();
+$("file").addEventListener("change", async () => {
+  LATEST = []; SKIPPED = 0;
   try {
-    const jwk = JSON.parse(await $("key").files[0].text());
-    KEY = await crypto.subtle.importKey("jwk", jwk, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]);
-    await decryptAll();
-  } catch (e) { KEY = null; say("That is not the private key file: " + e.message, "err"); }
+    const rows = parseCsv(await $("file").files[0].text());
+    const head = rows[0] || [];
+    const cTeam = findCol(head, ["team"]), cCount = findCol(head, ["seed", "count", "number"]), cTime = findCol(head, ["timestamp", "time"]);
+    if (cTeam < 0 || cCount < 0) throw new Error("no team or count column in the first row");
+    const byTeam = new Map();
+    rows.slice(1).forEach((r, i) => {          // rows are in the order they were handed in
+      const team = cleanTeam(r[cTeam] || ""), raw = (r[cCount] || "").trim();
+      if (!team || !/^\d{1,6}$/.test(raw)) { SKIPPED++; return; }
+      const prev = byTeam.get(teamKey(team));
+      byTeam.set(teamKey(team), { team: prev ? prev.team : team, count: parseInt(raw, 10), time: cTime >= 0 ? r[cTime] : "", order: i, n: prev ? prev.n + 1 : 1 });
+    });
+    LATEST = [...byTeam.values()];
+    say(`${LATEST.length} teams handed in. Type the target and press the button.`, "ok");
+  } catch (e) { say("Could not read that file: " + e.message, "err"); }
   ready();
 });
 $("target").addEventListener("input", ready);
 
-async function decryptAll() {
-  const teams = (await loadData("teams.json", { teams: [] })).teams || [];
-  const answers = (await loadData("answers.json", { answers: [] })).answers || [];
-  const registered = new Map(teams.map(t => [teamKey(t.name), t]));
-  const byTeam = new Map(); SKIPPED = [];
-  answers.sort((x, y) => (x.created < y.created ? -1 : x.created > y.created ? 1 : x.issue - y.issue));
-  for (const a of answers) {
-    let p;
-    try { p = await decryptAnswer(a.token, KEY); }
-    catch (e) { SKIPPED.push(`#${a.issue} (cannot decrypt)`); continue; }
-    if (teamKey(p.team || "") !== teamKey(a.team) || !registered.has(teamKey(a.team))) { SKIPPED.push(`#${a.issue} (team mismatch)`); continue; }
-    if (!Number.isInteger(p.count)) { SKIPPED.push(`#${a.issue} (no count)`); continue; }
-    const prev = byTeam.get(teamKey(a.team));
-    byTeam.set(teamKey(a.team), { team: registered.get(teamKey(a.team)).name, count: p.count, how: p.how || "",
-      time: a.created, user: a.user, issue: a.issue, n: prev ? prev.n + 1 : 1 });
-  }
-  LATEST = [...byTeam.values()];
-  say(`Key loaded. ${LATEST.length} of ${teams.length} registered teams have handed in. Type the target and press the button.`, "ok");
-}
-
-$("go").addEventListener("click", async () => {
-  await decryptAll();
+$("go").addEventListener("click", () => {
   const target = parseInt($("target").value.trim(), 10);
   const rows = LATEST.map(r => Object.assign({}, r, { d: Math.abs(r.count - target) }))
-    .sort((a, b) => a.d - b.d || (a.time < b.time ? -1 : 1));
-  $("rows").innerHTML = rows.map((r, i) => {
-    const rank = i + 1;
-    return `<tr class="${rank === 1 ? "win" : ""}"><td class="n">${rank}</td><td><b>${esc(r.team)}</b></td><td class="n">${r.count}</td>` +
-      `<td class="n">${r.d}</td><td>${fmtTime(r.time)}${r.n > 1 ? ` <span class="hint">(${r.n} answers, last counts)</span>` : ""}</td>` +
-      `<td><a href="https://github.com/${REPO}/issues/${r.issue}">@${esc(r.user)}</a></td><td class="hint">${esc(r.how)}</td></tr>`;
-  }).join("") || '<tr><td colspan="7">No answers yet.</td></tr>';
-  $("summary").textContent = `Target ${target}. Closest wins; on a tie, the earlier answer ranks first.`;
-  $("skipped").textContent = SKIPPED.length ? "Not counted: " + SKIPPED.join(", ") : "";
+    .sort((a, b) => a.d - b.d || a.order - b.order);
+  $("rows").innerHTML = rows.map((r, i) =>
+    `<tr class="${i === 0 ? "win" : ""}"><td class="n">${i + 1}</td><td><b>${esc(r.team)}</b></td><td class="n">${r.count}</td>` +
+    `<td class="n">${r.d}</td><td>${esc(r.time)}${r.n > 1 ? ` <span class="hint">(${r.n} counts, last one used)</span>` : ""}</td></tr>`).join("");
+  $("summary").textContent = `Target ${target}. Closest wins; on a tie, the earlier count ranks first.`;
+  $("skipped").textContent = SKIPPED ? `${SKIPPED} row(s) without a team or a whole number were left out.` : "";
   $("out").hidden = false;
 });
 </script>

@@ -8,17 +8,14 @@
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header>
-  <img src="qim_logo.svg" alt="Qim">
-  <nav><a href="https://github.com/RamiAlBel/Hackathon">GitHub</a></nav>
-</header>
+<header><img src="qim_logo.svg" alt="Qim"></header>
 <main>
-  <div id="closed" class="closed" hidden>Submissions are closed. Thanks for playing!</div>
+  <p id="setup" class="closed" hidden>This page is not set up yet.</p>
 
   <section class="hero">
     <div>
       <h1>How many seeds are in this kiwi?</h1>
-      <p class="lede">Segment the seeds with InSegt3D, count them, and hand in your team’s number here. There is a prize. How it is won stays a secret until the end.</p>
+      <p class="lede">There is a prize. How it is won stays a secret until the end.</p>
     </div>
     <figure style="margin:0">
       <img src="kiwi.jpg" alt="CT cross-section of the kiwi in an orange colour map, with the ring of seeds around the core">
@@ -30,13 +27,10 @@
     <section class="card" aria-labelledby="reg-h">
       <span class="num">1</span>
       <h2 id="reg-h">Register your team</h2>
-      <p class="hint">Once per team. This opens GitHub with your registration filled in: press <b>Create</b> there. You need a GitHub account (one per team is enough).</p>
       <form id="reg">
         <label for="reg-name">Team name</label>
         <input id="reg-name" maxlength="40" autocomplete="off" required>
-        <label for="reg-members">Team members <span class="hint">(optional)</span></label>
-        <input id="reg-members" maxlength="200" autocomplete="off">
-        <button type="submit">Register on GitHub</button>
+        <button type="submit">Register</button>
         <p id="reg-msg" class="msg" role="status"></p>
       </form>
     </section>
@@ -44,15 +38,13 @@
     <section class="card" aria-labelledby="ans-h">
       <span class="num">2</span>
       <h2 id="ans-h">Hand in your count</h2>
-      <p class="hint">Your answer is encrypted in this browser before it goes to GitHub. Nobody but the organiser can read it. You can hand in again: your last answer counts.</p>
+      <p class="hint">Your team appears here 2–3 minutes after you register. Only your team’s last count is considered.</p>
       <form id="ans">
         <label for="ans-team">Team</label>
         <select id="ans-team" required><option value="">Loading teams…</option></select>
         <label for="ans-count">Number of seeds</label>
         <input id="ans-count" inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" autocomplete="off" required>
-        <label for="ans-how">How did you count? <span class="hint">(optional, one line)</span></label>
-        <input id="ans-how" maxlength="200" autocomplete="off">
-        <button type="submit">Encrypt and hand in on GitHub</button>
+        <button type="submit">Hand in</button>
         <p id="ans-msg" class="msg" role="status"></p>
       </form>
     </section>
@@ -60,86 +52,71 @@
 
   <section class="teams" aria-labelledby="teams-h">
     <h2 id="teams-h">Teams</h2>
-    <p class="hint" id="teams-note">A ✓ means the team has handed in a count. New teams show up about a minute after registering.</p>
     <ul id="teams-list"></ul>
   </section>
-
-  <section class="rules">
-    <h2 style="font-size:20px;color:var(--ink)">Good to know</h2>
-    <ul>
-      <li>Count the seeds as 3D objects in your seed segmentation. The workshop slides show two ways to do it.</li>
-      <li>Registrations and answers are GitHub issues in the repository. A bot confirms each one with a comment and closes the issue.</li>
-      <li>Answers are stored the moment you create the issue. Editing the issue afterwards changes nothing: hand in again instead.</li>
-    </ul>
-  </section>
 </main>
-<script src="common.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let TEAMS = [];
+let TEAMS = [], REG = null, ANS = null;
 
-async function refresh() {
-  const state = await loadData("state.json", { open: true });
-  $("closed").hidden = state.open !== false;
-  document.querySelectorAll("form button").forEach(b => b.disabled = state.open === false);
-  const t = await loadData("teams.json", { teams: [] });
-  const a = await loadData("answers.json", { answers: [] });
-  TEAMS = t.teams || [];
-  const handedIn = new Set((a.answers || []).map(x => teamKey(x.team)));
-  $("teams-list").innerHTML = TEAMS.length
-    ? TEAMS.map(x => `<li class="${handedIn.has(teamKey(x.name)) ? "done" : ""}">${esc(x.name)}</li>`).join("")
-    : '<li style="background:none;font-weight:400;color:var(--muted);padding:0">No teams yet.</li>';
-  const sel = $("ans-team"), keep = sel.value;
-  sel.innerHTML = '<option value="">Choose your team</option>' +
-    TEAMS.map(x => `<option>${esc(x.name)}</option>`).join("");
-  if (keep) sel.value = keep;
+try {
+  REG = parseFormLink(CONFIG.teamsFormLink, { team: "TEAM" });
+  ANS = parseFormLink(CONFIG.answersFormLink, { team: "TEAM", count: "123" });
+  if (!CONFIG.teamsCsv) throw new Error("no CSV link");
+} catch (e) {
+  $("setup").hidden = false;
+  document.querySelectorAll("form button").forEach(b => b.disabled = true);
 }
 
 function say(id, text, kind) { const m = $(id); m.textContent = text; m.className = "msg " + (kind || ""); }
 
-$("reg").addEventListener("submit", e => {
+async function refresh() {
+  if (!CONFIG.teamsCsv) return;
+  try {
+    const sep = CONFIG.teamsCsv.includes("?") ? "&" : "?";
+    const r = await fetch(CONFIG.teamsCsv + sep + "t=" + Date.now(), { cache: "no-store" });
+    const rows = parseCsv(await r.text());
+    const col = Math.max(findCol(rows[0] || [], ["team"]), 1);
+    const seen = new Map();
+    for (const row of rows.slice(1)) {
+      const name = cleanTeam(row[col] || "");
+      if (name && !seen.has(teamKey(name))) seen.set(teamKey(name), name);
+    }
+    TEAMS = [...seen.values()];
+  } catch (e) { return; }
+  $("teams-list").innerHTML = TEAMS.map(t => `<li>${esc(t)}</li>`).join("");
+  const sel = $("ans-team"), keep = sel.value || localStorage.getItem("kiwi-team") || "";
+  sel.innerHTML = '<option value="">Choose your team</option>' + TEAMS.map(t => `<option>${esc(t)}</option>`).join("");
+  const match = TEAMS.find(t => teamKey(t) === teamKey(keep));
+  if (match) sel.value = match;
+}
+
+$("reg").addEventListener("submit", async e => {
   e.preventDefault();
   const name = cleanTeam($("reg-name").value);
-  if (!TEAM_RE.test(name)) return say("reg-msg", "Use 3 to 40 letters, digits, spaces or . _ ' & + -", "err");
-  if (TEAMS.some(x => teamKey(x.name) === teamKey(name))) return say("reg-msg", "That name is already taken.", "err");
-  const members = $("reg-members").value.trim().replace(/\s+/g, " ");
-  const body = [
-    "<!-- kiwi:register -->",
-    `**Team name:** ${name}`,
-    `**Members:** ${members || "-"}`,
-    "",
-    "Press **Create** below to register. Please do not change the lines above."
-  ].join("\n");
-  window.open(newIssueUrl(`Register: ${name}`, body), "_blank", "noopener");
-  say("reg-msg", "GitHub opened in a new tab. Press Create there. Your team appears here about a minute later.", "ok");
+  if (name.length < 2) return say("reg-msg", "Type a team name.", "err");
+  if (TEAMS.some(t => teamKey(t) === teamKey(name))) return say("reg-msg", "That name is taken.", "err");
+  try {
+    await postForm(REG.action, { [REG.fields.team]: name });
+    localStorage.setItem("kiwi-team", name);
+    $("reg-name").value = "";
+    say("reg-msg", `Registered: ${name}`, "ok");
+  } catch (err) { say("reg-msg", "Could not send. Check your connection and try again.", "err"); }
 });
 
 $("ans").addEventListener("submit", async e => {
   e.preventDefault();
-  const team = $("ans-team").value;
-  const raw = $("ans-count").value.trim();
-  if (!team) return say("ans-msg", "Choose your team. Not in the list? Register first, then wait a minute.", "err");
-  if (!/^\d{1,6}$/.test(raw)) return say("ans-msg", "The count must be a whole number.", "err");
-  const tab = window.open("about:blank", "_blank");   // open now so pop-up blockers allow it
+  const team = $("ans-team").value, raw = $("ans-count").value.trim();
+  if (!team) return say("ans-msg", "Choose your team.", "err");
+  if (!/^\d{1,6}$/.test(raw)) return say("ans-msg", "Type a whole number.", "err");
   try {
-    const token = await encryptAnswer({ team, count: parseInt(raw, 10), how: $("ans-how").value.trim().slice(0, 200), at: new Date().toISOString() });
-    const body = [
-      "<!-- kiwi:answer -->",
-      `**Team:** ${team}`,
-      "",
-      "```",
-      token,
-      "```",
-      "",
-      "This answer is encrypted. Only the organiser can read it. Press **Create** below to hand it in."
-    ].join("\n");
-    const url = newIssueUrl(`Answer: ${team}`, body);
-    if (tab) tab.location = url; else window.location = url;
-    say("ans-msg", "GitHub opened in a new tab. Press Create there to hand in.", "ok");
-  } catch (err) {
-    if (tab) tab.close();
-    say("ans-msg", "Could not encrypt the answer in this browser: " + err.message, "err");
-  }
+    await postForm(ANS.action, { [ANS.fields.team]: team, [ANS.fields.count]: raw });
+    localStorage.setItem("kiwi-team", team);
+    $("ans-count").value = "";
+    say("ans-msg", `Handed in: ${raw} for ${team}`, "ok");
+  } catch (err) { say("ans-msg", "Could not send. Check your connection and try again.", "err"); }
 });
 
 refresh();
