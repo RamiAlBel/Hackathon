@@ -53,8 +53,10 @@
   </div>
 </main>
 <script>
-// Entries go to a public ntfy.sh topic and expire there after 12 hours.
-const FEED = "https://ntfy.sh/qim-kiwi-ihhtbtauqii3";
+// Entries go to a public ntfy topic and expire there after 12 hours.
+// Lund University's DNS blocks ntfy.sh, so ntfy.envs.net (same API) comes first;
+// ntfy.sh is the fallback for submitting, and the scoreboard reads both.
+const FEEDS = ["https://ntfy.envs.net/qim-kiwi-ihhtbtauqii3", "https://ntfy.sh/qim-kiwi-ihhtbtauqii3"];
 const $ = id => document.getElementById(id);
 const key = s => s.trim().replace(/\s+/g, " ").toLowerCase();
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -68,31 +70,39 @@ $("f").addEventListener("submit", async e => {
   if (team.toLowerCase() === "admin" && count.toLowerCase() === "admin") return showBoard();
   if (!team) return say("Type your team name.", "err");
   if (!/^\d{1,6}$/.test(count)) return say("The count must be a whole number.", "err");
-  try {
-    const r = await fetch(FEED, { method: "POST", body: JSON.stringify({ team, count: parseInt(count, 10) }) });
-    if (!r.ok) throw new Error(r.status);
-    $("count").value = "";
-    say(`Submitted: ${count} for ${team}`, "ok");
-  } catch (err) { say("Could not submit. Check your connection and try again.", "err"); }
+  const body = JSON.stringify({ team, count: parseInt(count, 10) });
+  for (const feed of FEEDS) {
+    try {
+      const r = await fetch(feed, { method: "POST", body });
+      if (!r.ok) continue;
+      $("count").value = "";
+      return say(`Submitted: ${count} for ${team}`, "ok");
+    } catch (err) { /* try the next feed */ }
+  }
+  say("Could not submit. Check your connection and try again.", "err");
 });
 
 let timer = null;
 function showBoard() {
   $("submit-view").hidden = true; $("board-view").hidden = false;
-  draw(); timer = timer || setInterval(draw, 3000);
+  draw(); timer = timer || setInterval(draw, 10000);
 }
 
 async function draw() {
-  let lines = [];
-  try {
-    const since = localStorage.getItem("kiwi-since") || "all";
-    const r = await fetch(`${FEED}/json?poll=1&since=${since}`, { cache: "no-store" });
-    lines = (await r.text()).split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(m => m.event === "message");
-  } catch (e) { $("status").textContent = "Could not load the submissions, retrying…"; return; }
+  const since = localStorage.getItem("kiwi-since") || "all";
+  const got = await Promise.all(FEEDS.map(async feed => {
+    try {
+      const r = await fetch(`${feed}/json?poll=1&since=${since}`, { cache: "no-store" });
+      if (!r.ok) return null;
+      return (await r.text()).split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(m => m.event === "message");
+    } catch (e) { return null; }
+  }));
+  if (got.every(g => g === null)) { $("status").textContent = "Could not load the submissions, retrying…"; return; }
+  const lines = got.flat().filter(Boolean);
   const latest = new Map();
   for (const m of lines.sort((a, b) => a.time - b.time)) {
     let d; try { d = JSON.parse(m.message); } catch (e) { continue; }
-    if (!d.team || !Number.isInteger(d.count)) continue;
+    if (!d.team || !Number.isInteger(d.count) || d.team === "_connectivity_test") continue;
     const k = key(d.team), prev = latest.get(k);
     latest.set(k, { team: prev ? prev.team : d.team, count: d.count, time: m.time, n: prev ? prev.n + 1 : 1 });
   }
@@ -106,7 +116,7 @@ async function draw() {
     `<td class="n">${r.count}</td>${target === null ? "" : `<td class="n">${r.d}</td>`}` +
     `<td>${new Date(r.time * 1000).toLocaleTimeString()}${r.n > 1 ? ` <span class="hint">(${r.n} submissions)</span>` : ""}</td></tr>`).join("")
     || `<tr><td colspan="5">No submissions yet.</td></tr>`;
-  $("status").textContent = `${rows.length} team${rows.length === 1 ? "" : "s"}. Updates every 3 seconds.` +
+  $("status").textContent = `${rows.length} team${rows.length === 1 ? "" : "s"}. Updates every 10 seconds.` +
     (target === null ? " Type the target to rank them: closest wins, on a tie the earlier submission." : " Closest wins; on a tie, the earlier submission.");
 }
 
